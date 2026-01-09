@@ -4,16 +4,12 @@
 //!
 use fred::types::Key;
 use http::Request;
-use tower::Service;
 use tracing::log::*;
 
 use std::time::Duration;
 
 /// Trait used for extensible definition of caching strategies for the middleware
-pub trait CacheStrategy<S, R>
-where
-    S: Service<R>,
-{
+pub trait CacheStrategy<B> {
     /// The default time to live for all cached entries
     ///
     /// This can be overridden by different strategies but defaults to **1 day**
@@ -23,9 +19,9 @@ where
 
     /// Compute the key for caching.
     ///
-    /// This function will receive the [Request] sent into the handler _and_ the [Response] so that
-    /// it may use either or both to compute the key information for Valkey
-    fn computed_key<T>(&self, req: Request<T>, res: S::Response) -> (Duration, Key);
+    /// This function will receive the [Request] sent into the handler so that it may use
+    /// attributes of the incoming request for caching
+    fn computed_key(&self, req: &Request<B>) -> (Duration, Key);
 }
 
 /// A caching strategy which uses the default ttl for all cache keys and uses the (method, path) of
@@ -37,21 +33,52 @@ where
 #[derive(Debug, Default, Clone)]
 pub struct RouteKey {}
 
-impl<S, R> CacheStrategy<S, R> for RouteKey
-where
-    S: Service<R>,
-{
-    fn computed_key<T>(&self, req: Request<T>, _res: S::Response) -> (Duration, Key) {
-        let key = format!("{}-{}", req.method(), req.uri().path());
+impl<B> CacheStrategy<B> for RouteKey {
+    fn computed_key(&self, req: &Request<B>) -> (Duration, Key) {
+        let key = format!("{}-{}", req.method(), req.uri().path().to_lowercase());
         trace!("computed a cache key of `{key}`");
-        (<RouteKey as CacheStrategy<T, S>>::ttl(self), key.into())
+        (<RouteKey as CacheStrategy<B>>::ttl(self), key.into())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pretty_assertions::assert_eq;
 
     #[test]
-    fn test_basic() {}
+    fn test_route_key() -> anyhow::Result<()> {
+        let strategy = RouteKey::default();
+        let req: Request<()> = Request::builder()
+            .method(http::method::Method::GET)
+            .uri("https://example.com/healthz")
+            .body(())?;
+        let (_, key) = strategy.computed_key(&req);
+        assert_eq!(key, "GET-/healthz".into());
+        Ok(())
+    }
+
+    #[test]
+    fn test_case_insensitive_key() -> anyhow::Result<()> {
+        let strategy = RouteKey::default();
+        let req: Request<()> = Request::builder()
+            .method(http::method::Method::GET)
+            .uri("https://example.com/HealthZ")
+            .body(())?;
+        let (_, key) = strategy.computed_key(&req);
+        assert_eq!(key, "GET-/healthz".into());
+        Ok(())
+    }
+
+    #[test]
+    fn test_key_at_root() -> anyhow::Result<()> {
+        let strategy = RouteKey::default();
+        let req: Request<()> = Request::builder()
+            .method(http::method::Method::GET)
+            .uri("https://example.com/")
+            .body(())?;
+        let (_, key) = strategy.computed_key(&req);
+        assert_eq!(key, "GET-/".into());
+        Ok(())
+    }
 }
