@@ -20,24 +20,20 @@ use crate::strategy::{CacheStrategy, RouteKey};
 
 /// Simple trait which the [axum::extract::State] should implement for using the middleware for
 /// cache retrieval
-pub trait CacheState<T>
-where
-    T: KeysInterface,
-{
-    fn cache(&self) -> Option<T>;
+pub trait CacheState {
+    fn cache(&self) -> Option<impl KeysInterface>;
 }
 
 /// The caching middleware is applied to all the routes necessary which can support caching. This
 /// only will cache requests on GET HTTP methods to ensure that data modifications are not cached
 /// calls
-pub async fn middleware<T, P>(
+pub async fn middleware<T>(
     State(state): State<T>,
     request: axum::extract::Request,
     next: Next,
 ) -> axum::response::Response
 where
-    T: CacheState<P>,
-    P: KeysInterface,
+    T: CacheState,
 {
     if request.method() != Method::GET {
         trace!("The request was not a GET, short-circuiting caching");
@@ -141,7 +137,7 @@ mod tests {
             .with_state(state.clone())
             .layer(middleware::from_fn_with_state(
                 state.clone(),
-                middleware::<Arc<TestState<Client>>, Client>,
+                middleware::<Arc<TestState>>,
             ))
             .oneshot(Request::builder().uri("/").body(Body::empty())?)
             .await?;
@@ -154,7 +150,7 @@ mod tests {
             //.layer(CacheLayer::with_valkey(valkey))
             .layer(middleware::from_fn_with_state(
                 state.clone(),
-                middleware::<Arc<TestState<Client>>, Client>,
+                middleware::<Arc<TestState>>,
             ))
             .oneshot(Request::builder().uri("/").body(Body::empty())?)
             .await?;
@@ -166,19 +162,13 @@ mod tests {
     }
 
     #[derive(Clone)]
-    struct TestState<P>
-    where
-        P: KeysInterface,
-    {
+    struct TestState {
         miss: Arc<Mutex<u64>>,
-        valkey: P,
+        valkey: Client,
     }
 
-    impl<P> TestState<P>
-    where
-        P: KeysInterface,
-    {
-        fn with_valkey(valkey: P) -> Self {
+    impl TestState {
+        fn with_valkey(valkey: Client) -> Self {
             Self {
                 miss: Arc::new(Mutex::new(0)),
                 valkey,
@@ -198,19 +188,13 @@ mod tests {
         }
     }
 
-    impl<P> CacheState<P> for Arc<TestState<P>>
-    where
-        P: KeysInterface,
-    {
-        fn cache(&self) -> Option<P> {
+    impl CacheState for Arc<TestState> {
+        fn cache(&self) -> Option<impl KeysInterface> {
             Some(self.valkey.clone())
         }
     }
 
-    async fn handler<P>(State(s): State<Arc<TestState<P>>>)
-    where
-        P: KeysInterface,
-    {
+    async fn handler(State(s): State<Arc<TestState>>) {
         println!("Invoking the handler!");
         s.incr();
     }
